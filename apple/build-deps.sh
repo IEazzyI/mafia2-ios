@@ -44,7 +44,7 @@ if [ ! -d "$SRC/dxvk" ]; then
 fi
 
 cross_file() {  # meson cross file for an iOS SDK
-    sdk=$1; min=$2; out=$3
+    sdk=$1; min=$2; out=$3; target_prefix=$4
     cc=$(xcrun --sdk "$sdk" -f clang); cxx=$(xcrun --sdk "$sdk" -f clang++); ar=$(xcrun --sdk "$sdk" -f ar)
     sysroot=$(xcrun --sdk "$sdk" --show-sdk-path)
     cat > "$out" <<EOF
@@ -56,7 +56,8 @@ ar = '$ar'
 strip = 'strip'
 pkg-config = '$DATA/venv/bin/pkg-config'
 [built-in options]
-pkg_config_path = '$DATA/$4/lib/pkgconfig'
+pkg_config_path = '$DATA/$target_prefix/lib/pkgconfig'
+pkg_config_libdir = '$DATA/$target_prefix/lib/pkgconfig'
 [host_machine]
 system = 'darwin'
 cpu_family = 'aarch64'
@@ -89,10 +90,22 @@ for p in $PLATFORMS; do
         bd="$SRC/dxvk/build-$p"
         if [ ! -d "$bd" ]; then
             extra=""
-            if [ "$p" != macos ]; then cross_file "$SDK" "$MIN" "$SRC/cross-$p.txt" "$p"; extra="--cross-file $SRC/cross-$p.txt"; fi
-            (cd "$SRC/dxvk" && CMAKE_PREFIX_PATH="$PREFIX" meson setup "$bd" $extra --buildtype=release \
-                -Denable_dxgi=false -Denable_d3d8=false -Denable_d3d10=false -Denable_d3d11=false \
-                -Ddefault_library=static -Dcmake_prefix_path="$PREFIX" >/dev/null)
+            sdl3_opt=""
+            if [ "$p" != macos ]; then
+                cross_file "$SDK" "$MIN" "$SRC/cross-$p.txt" "$p"
+                extra="--cross-file $SRC/cross-$p.txt"
+                if [ -f "$SRC/dxvk/meson_options.txt" ] && grep -qE "option\(['\"]sdl3['\"]" "$SRC/dxvk/meson_options.txt"; then
+                    sdl3_opt="-Dsdl3=disabled"
+                fi
+            fi
+            (
+                cd "$SRC/dxvk"
+                export PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig"
+                export PKG_CONFIG_LIBDIR="$PREFIX/lib/pkgconfig"
+                CMAKE_PREFIX_PATH="$PREFIX" meson setup "$bd" $extra --buildtype=release \
+                    -Denable_dxgi=false -Denable_d3d8=false -Denable_d3d10=false -Denable_d3d11=false \
+                    -Ddefault_library=static -Dcmake_prefix_path="$PREFIX" $sdl3_opt >/dev/null
+            )
         fi
         ninja -C "$bd" src/d3d9/libdxvk_d3d9_static.a src/dxso/libdxso.a src/dxvk/libdxvk.a src/spirv/libspirv.a \
             src/vulkan/libvkcommon.a src/wsi/libwsi.a src/util/libutil.a subprojects/libdisplay-info/libdisplay-info.a >/dev/null
