@@ -44,20 +44,20 @@ jobs:
           xcrun --sdk iphoneos --show-sdk-path
           make --version
 
-      - name: Install build tools and SDL2 headers
+      - name: Install build tools
         run: |
           brew install sdl2 cmake ninja pkg-config meson
-          SDL2_PREFIX="$(brew --prefix sdl2)"
-          mkdir -p /Users/runner/mafia2-re-data/ios/include/SDL2
-          cp -R "$SDL2_PREFIX/include/SDL2/"* /Users/runner/mafia2-re-data/ios/include/SDL2/
-          echo "CPATH=$SDL2_PREFIX/include:/Users/runner/mafia2-re-data/ios/include" >> "$GITHUB_ENV"
-          echo "CPLUS_INCLUDE_PATH=$SDL2_PREFIX/include:/Users/runner/mafia2-re-data/ios/include" >> "$GITHUB_ENV"
 
       - name: Build project iOS dependencies and FFmpeg
         run: |
           set -o pipefail
           chmod +x apple/build-deps.sh apple/build-ffmpeg.sh
           sed -i '' 's| >/dev/null||g' apple/build-deps.sh
+          sed -i '' 's|meson setup |meson setup -Dsdl3=disabled |g' apple/build-deps.sh
+
+          export PKG_CONFIG_PATH=""
+          export PKG_CONFIG_LIBDIR="/Users/runner/mafia2-re-data/ios/lib/pkgconfig"
+
           if ! ./apple/build-deps.sh 2>&1 | tee "$LOG_DIR/build-deps.log"; then
             echo "=== TAIL OF build-deps.log ==="
             tail -n 60 "$LOG_DIR/build-deps.log"
