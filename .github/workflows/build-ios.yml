@@ -1,0 +1,214 @@
+name: Build Mafia II iOS IPA
+
+on:
+  workflow_dispatch:
+    inputs:
+      jobs:
+        description: "Количество потоков make (-j)"
+        required: false
+        default: "8"
+        type: string
+      dxvk_dir:
+        description: "Путь к исходникам DXVK на runner (по умолчанию $HOME/mafia2-re-data/src/dxvk)"
+        required: false
+        default: ""
+        type: string
+      skip_unsigned_prep:
+        description: "Пропустить дополнительную подготовку неподписанного IPA (если make-ipa.sh уже формирует готовый IPA)"
+        required: false
+        default: false
+        type: boolean
+
+env:
+  IPA_PATH: build/MafiaII.ipa
+  ZIP_PATH: build/MafiaII-ipa.zip
+  LOG_DIR: build/logs
+
+jobs:
+  build-ipa:
+    name: Build iOS IPA (macOS)
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Prepare log directory
+        run: |
+          mkdir -p "$LOG_DIR" build
+
+      - name: Verify Xcode and build tools
+        run: |
+          set -euo pipefail
+          {
+            echo "=== Xcode & Toolchain Info ==="
+            xcodebuild -version
+            xcrun --sdk iphoneos --show-sdk-path
+            make --version
+            zip -v | head -n 5
+          } | tee "$LOG_DIR/toolchain.log"
+
+      - name: Prepare dependencies (DXVK, MoltenVK, mafia2-re-data)
+        env:
+          INPUT_JOBS: "${{ inputs.jobs }}"
+          INPUT_DXVK_DIR: "${{ inputs.dxvk_dir }}"
+          MAFIA2_DATA_URL: "${{ secrets.MAFIA2_RE_DATA_URL }}"
+          MAFIA2_DATA_TOKEN: "${{ secrets.MAFIA2_RE_DATA_TOKEN }}"
+        run: |
+          set -euo pipefail
+          {
+            echo "=== Preparing Dependencies ==="
+            TARGET_DXVK="${INPUT_DXVK_DIR:-$HOME/mafia2-re-data/src/dxvk}"
+            echo "DXVK target path: $TARGET_DXVK"
+
+            if [ -n "${MAFIA2_DATA_URL:-}" ]; then
+              mkdir -p "$HOME/mafia2-re-data"
+              ARCHIVE_TMP="$RUNNER_TEMP/mafia2-re-data.tar.gz"
+              if [ -n "${MAFIA2_DATA_TOKEN:-}" ]; then
+                curl -fsSL -H "Authorization: Bearer ${MAFIA2_DATA_TOKEN}" "$MAFIA2_DATA_URL" -o "$ARCHIVE_TMP"
+              else
+                curl -fsSL "$MAFIA2_DATA_URL" -o "$ARCHIVE_TMP"
+              fi
+              tar -xzf "$ARCHIVE_TMP" -C "$HOME/mafia2-re-data" --strip-components=1 2>/dev/null || tar -xzf "$ARCHIVE_TMP" -C "$HOME/mafia2-re-data"
+              rm -f "$ARCHIVE_TMP"
+            fi
+
+            if [ -d "$TARGET_DXVK" ]; then
+              echo "Found DXVK directory: $TARGET_DXVK"
+            else
+              echo "WARNING: DXVK directory not found at $TARGET_DXVK."
+              echo "If src/native/Makefile requires DXVK, provide MAFIA2_RE_DATA_URL secret or pre-populate $TARGET_DXVK."
+            fi
+
+            if command -v brew >/dev/null 2>&1; then
+              if ! brew list molten-vk >/dev/null 2>&1; then
+                echo "MoltenVK brew formula not preinstalled; checking system/SDK paths..."
+              fi
+            fi
+
+            echo "Checking repository structure..."
+            ls -la
+            ls -la src/native apple || true
+          } | tee "$LOG_DIR/dependencies.log"
+
+      - name: Build native components for iOS
+        env:
+          INPUT_JOBS: "${{ inputs.jobs }}"
+          INPUT_DXVK_DIR: "${{ inputs.dxvk_dir }}"
+        run: |
+          set -euo pipefail
+          DXVK_PATH="${INPUT_DXVK_DIR:-$HOME/mafia2-re-data/src/dxvk}"
+          JOBS="${INPUT_JOBS:-8}"
+
+          echo "Building native layer (PLATFORM=ios, DXVK=$DXVK_PATH, -j$JOBS)..."
+          if [ -d "$DXVK_PATH" ]; then
+            make -C src/native PLATFORM=ios DXVK="$DXVK_PATH" -j"$JOBS" 2>&1 | tee "$LOG_DIR/make-native.log"
+          else
+            make -C src/native PLATFORM=ios -j"$JOBS" 2>&1 | tee "$LOG_DIR/make-native.log"
+          fi
+
+      - name: Package IPA via apple/make-ipa.sh
+        run: |
+          set -euo pipefail
+          test -f apple/make-ipa.sh || {
+            echo "ERROR: apple/make-ipa.sh not found in repository." | tee -a "$LOG_DIR/make-ipa.log"
+            exit 1
+          }
+          sh apple/make-ipa.sh 2>&1 | tee "$LOG_DIR/make-ipa.log"
+
+      - name: Prepare unsigned / LiveContainer-compatible IPA (no paid signing required)
+        env:
+          SKIP_UNSIGNED_PREP: "${{ inputs.skip_unsigned_prep }}"
+          CERT_P12_B64: "${{ secrets.IOS_CERT_P12_BASE64 }}"
+          CERT_PASSWORD: "${{ secrets.IOS_CERT_PASSWORD }}"
+        run: |
+          set -euo pipefail
+          {
+            if [ ! -f "$IPA_PATH" ]; then
+              FOUND_IPA=$(find build -maxdepth 3 -name "*.ipa" 2>/dev/null | head -n 1 || true)
+              if [ -n "$FOUND_IPA" ]; then
+                echo "Found IPA at $FOUND_IPA, copying to $IPA_PATH"
+                cp "$FOUND_IPA" "$IPA_PATH"
+              else
+                echo "ERROR: Expected IPA not found at $IPA_PATH"
+                exit 1
+              fi
+            fi
+
+            if [ "$SKIP_UNSIGNED_PREP" = "true" ]; then
+              echo "Skipping extra unsigned preparation by input flag."
+              exit 0
+            fi
+
+            if [ -z "${CERT_P12_B64:-}" ]; then
+              echo "No paid signing certificate provided. Keeping IPA ready for LiveContainer / unsigned sideloading workflow."
+              WORK_DIR="$RUNNER_TEMP/ipa_verify"
+              rm -rf "$WORK_DIR" && mkdir -p "$WORK_DIR"
+              unzip -q "$IPA_PATH" -d "$WORK_DIR"
+              if [ ! -d "$WORK_DIR/Payload" ]; then
+                echo "ERROR: IPA archive does not contain Payload directory."
+                exit 1
+              fi
+              codesign --remove-signature "$WORK_DIR/Payload/"*.app 2>/dev/null || true
+              (cd "$WORK_DIR" && zip -qry "$OLDPWD/$IPA_PATH.unsigned.tmp" Payload)
+              mv "$IPA_PATH.unsigned.tmp" "$IPA_PATH"
+              rm -rf "$WORK_DIR"
+            else
+              echo "Signing certificate secret detected; custom signing flow is optional and bypassed by default unless configured."
+            fi
+          } | tee "$LOG_DIR/ipa-prep.log"
+
+      - name: Verify IPA integrity, create ZIP archive, and print SHA256
+        run: |
+          set -euo pipefail
+          {
+            test -s "$IPA_PATH" || {
+              echo "ERROR: $IPA_PATH is missing or empty."
+              exit 1
+            }
+
+            echo "Verifying ZIP integrity of $IPA_PATH..."
+            unzip -t "$IPA_PATH" >/dev/null
+
+            APP_COUNT=$(unzip -Z1 "$IPA_PATH" | grep -E '^Payload/[^/]+\.app/$' | wc -l | tr -d ' ')
+            echo "Found .app bundles inside Payload/: $APP_COUNT"
+            test "$APP_COUNT" -ge 1 || {
+              echo "ERROR: No .app bundle found inside Payload/ in $IPA_PATH."
+              exit 1
+            }
+
+            rm -f "$ZIP_PATH"
+            zip -j "$ZIP_PATH" "$IPA_PATH" >/dev/null
+
+            IPA_SHA256=$(shasum -a 256 "$IPA_PATH" | awk '{print $1}')
+            ZIP_SHA256=$(shasum -a 256 "$ZIP_PATH" | awk '{print $1}')
+            IPA_SIZE=$(stat -f%z "$IPA_PATH" 2>/dev/null || wc -c < "$IPA_PATH")
+
+            echo "=========================================="
+            echo "BUILD SUCCESSFUL"
+            echo "IPA file:   $IPA_PATH ($IPA_SIZE bytes)"
+            echo "IPA SHA256: $IPA_SHA256"
+            echo "ZIP file:   $ZIP_PATH"
+            echo "ZIP SHA256: $ZIP_SHA256"
+            echo "=========================================="
+          } | tee "$LOG_DIR/verify.log"
+
+      - name: Upload IPA and ZIP artifacts
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: MafiaII-iOS-IPA
+          path: |
+            build/MafiaII.ipa
+            build/MafiaII-ipa.zip
+          if-no-files-found: error
+
+      - name: Upload build logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: MafiaII-iOS-Build-Logs
+          path: build/logs/
+          if-no-files-found: ignore
