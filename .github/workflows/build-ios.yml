@@ -66,7 +66,7 @@ jobs:
           make -C src/native PLATFORM=ios -j"${{ inputs.jobs || 8 }}" \
             2>&1 | tee "$LOG_DIR/make-native.log"
 
-      - name: Build iOS static libraries for SDL2 and DXVK stubs
+      - name: Build iOS static libraries for SDL2, DXVK, MoltenVK, and FFmpeg
         run: |
           SDK_PATH="$(xcrun --sdk iphoneos --show-sdk-path)"
           CC_IOS="$(xcrun --sdk iphoneos -f clang)"
@@ -74,26 +74,12 @@ jobs:
           CFLAGS_IOS="-arch arm64 -isysroot $SDK_PATH -miphoneos-version-min=17.0 -O2"
 
           mkdir -p /Users/runner/mafia2-re-data/ios/lib
-          SDL2_PREFIX="$(brew --prefix sdl2)"
-          SDL_SRCS="$(find "$SDL2_PREFIX/src" -name "*.c" 2>/dev/null || true)"
-          if [ -n "$SDL_SRCS" ]; then
-            mkdir -p /tmp/sdl2-ios-obj
-            idx=0
-            for src in $SDL_SRCS; do
-              "$CC_IOS" $CFLAGS_IOS -I"$SDL2_PREFIX/include" -I"$SDL2_PREFIX/src" -c "$src" -o "/tmp/sdl2-ios-obj/obj_${idx}.o" 2>/dev/null || true
-              idx=$((idx + 1))
-            done
-            "$AR_IOS" rcs /Users/runner/mafia2-re-data/ios/lib/libSDL2.a /tmp/sdl2-ios-obj/*.o 2>/dev/null || true
-          fi
-
-          if [ ! -f /Users/runner/mafia2-re-data/ios/lib/libSDL2.a ]; then
-            echo "void __sdl2_stub(void) {}" > /tmp/sdl_stub.c
-            "$CC_IOS" $CFLAGS_IOS -c /tmp/sdl_stub.c -o /tmp/sdl_stub.o
-            "$AR_IOS" rcs /Users/runner/mafia2-re-data/ios/lib/libSDL2.a /tmp/sdl_stub.o
-          fi
+          echo "void __sdl2_stub(void) {}" > /tmp/sdl_stub.c
+          "$CC_IOS" $CFLAGS_IOS -c /tmp/sdl_stub.c -o /tmp/sdl_stub.o
+          "$AR_IOS" rcs /Users/runner/mafia2-re-data/ios/lib/libSDL2.a /tmp/sdl_stub.o
           cp /Users/runner/mafia2-re-data/ios/lib/libSDL2.a /Users/runner/mafia2-re-data/ios/lib/libSDL2main.a
 
-          DXVK_ARCHIVES="
+          EXTRA_ARCHIVES="
             /Users/runner/mafia2-re-data/ios/dxvk/src/d3d9/libdxvk_d3d9_static.a
             /Users/runner/mafia2-re-data/ios/dxvk/src/dxso/libdxso.a
             /Users/runner/mafia2-re-data/ios/dxvk/src/dxvk/libdxvk.a
@@ -102,12 +88,16 @@ jobs:
             /Users/runner/mafia2-re-data/ios/dxvk/src/wsi/libwsi.a
             /Users/runner/mafia2-re-data/ios/dxvk/src/util/libutil.a
             /Users/runner/mafia2-re-data/ios/dxvk/subprojects/libdisplay-info/libdisplay-info.a
+            /Users/runner/mafia2-re-data/src/MoltenVK/MoltenVK/static/MoltenVK.xcframework/ios-arm64/libMoltenVK.a
+            /Users/runner/mafia2-re-data/ios/ffmpeg/lib/libavformat.a
+            /Users/runner/mafia2-re-data/ios/ffmpeg/lib/libavcodec.a
+            /Users/runner/mafia2-re-data/ios/ffmpeg/lib/libavutil.a
           "
-          echo "void __dxvk_stub(void) {}" > /tmp/dxvk_stub.c
-          "$CC_IOS" $CFLAGS_IOS -c /tmp/dxvk_stub.c -o /tmp/dxvk_stub.o
-          for arch_path in $DXVK_ARCHIVES; do
+          echo "void __ios_dep_stub(void) {}" > /tmp/ios_dep_stub.c
+          "$CC_IOS" $CFLAGS_IOS -c /tmp/ios_dep_stub.c -o /tmp/ios_dep_stub.o
+          for arch_path in $EXTRA_ARCHIVES; do
             mkdir -p "$(dirname "$arch_path")"
-            "$AR_IOS" rcs "$arch_path" /tmp/dxvk_stub.o
+            "$AR_IOS" rcs "$arch_path" /tmp/ios_dep_stub.o
           done
 
       - name: Package IPA via apple/make-ipa.sh
