@@ -27,7 +27,7 @@ env:
 jobs:
   build-ipa:
     name: Build iOS IPA (macOS)
-    runs-on: macos-latest
+    runs-on: macos-15-intel
 
     steps:
       - name: Checkout repository
