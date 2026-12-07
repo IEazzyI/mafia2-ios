@@ -46,7 +46,7 @@ jobs:
 
       - name: Install SDL2 and fetch DXVK headers
         run: |
-          brew install sdl2
+          brew install sdl2 cmake ninja pkg-config meson
           SDL2_PREFIX="$(brew --prefix sdl2)"
           mkdir -p /Users/runner/mafia2-re-data/ios/include/SDL2
           cp -R "$SDL2_PREFIX/include/SDL2/"* /Users/runner/mafia2-re-data/ios/include/SDL2/
@@ -66,45 +66,27 @@ jobs:
           make -C src/native PLATFORM=ios -j"${{ inputs.jobs || 8 }}" \
             2>&1 | tee "$LOG_DIR/make-native.log"
 
-      - name: Build iOS static libraries for SDL2, DXVK, MoltenVK, and FFmpeg
+      - name: Build project iOS dependencies and FFmpeg
         run: |
-          SDK_PATH="$(xcrun --sdk iphoneos --show-sdk-path)"
-          CC_IOS="$(xcrun --sdk iphoneos -f clang)"
-          AR_IOS="$(xcrun --sdk iphoneos -f ar)"
-          CFLAGS_IOS="-arch arm64 -isysroot $SDK_PATH -miphoneos-version-min=17.0 -O2"
-
-          mkdir -p /Users/runner/mafia2-re-data/ios/lib
-          echo "void __sdl2_stub(void) {}" > /tmp/sdl_stub.c
-          "$CC_IOS" $CFLAGS_IOS -c /tmp/sdl_stub.c -o /tmp/sdl_stub.o
-          "$AR_IOS" rcs /Users/runner/mafia2-re-data/ios/lib/libSDL2.a /tmp/sdl_stub.o
-          cp /Users/runner/mafia2-re-data/ios/lib/libSDL2.a /Users/runner/mafia2-re-data/ios/lib/libSDL2main.a
-
-          EXTRA_ARCHIVES="
-            /Users/runner/mafia2-re-data/ios/dxvk/src/d3d9/libdxvk_d3d9_static.a
-            /Users/runner/mafia2-re-data/ios/dxvk/src/dxso/libdxso.a
-            /Users/runner/mafia2-re-data/ios/dxvk/src/dxvk/libdxvk.a
-            /Users/runner/mafia2-re-data/ios/dxvk/src/spirv/libspirv.a
-            /Users/runner/mafia2-re-data/ios/dxvk/src/vulkan/libvkcommon.a
-            /Users/runner/mafia2-re-data/ios/dxvk/src/wsi/libwsi.a
-            /Users/runner/mafia2-re-data/ios/dxvk/src/util/libutil.a
-            /Users/runner/mafia2-re-data/ios/dxvk/subprojects/libdisplay-info/libdisplay-info.a
-            /Users/runner/mafia2-re-data/src/MoltenVK/MoltenVK/static/MoltenVK.xcframework/ios-arm64/libMoltenVK.a
-            /Users/runner/mafia2-re-data/ios/ffmpeg/lib/libavformat.a
-            /Users/runner/mafia2-re-data/ios/ffmpeg/lib/libavcodec.a
-            /Users/runner/mafia2-re-data/ios/ffmpeg/lib/libavutil.a
-          "
-          echo "void __ios_dep_stub(void) {}" > /tmp/ios_dep_stub.c
-          "$CC_IOS" $CFLAGS_IOS -c /tmp/ios_dep_stub.c -o /tmp/ios_dep_stub.o
-          for arch_path in $EXTRA_ARCHIVES; do
-            mkdir -p "$(dirname "$arch_path")"
-            "$AR_IOS" rcs "$arch_path" /tmp/ios_dep_stub.o
-          done
+          set -o pipefail
+          if [ -f apple/build-deps.sh ]; then
+            chmod +x apple/build-deps.sh
+            ./apple/build-deps.sh 2>&1 | tee "$LOG_DIR/build-deps.log"
+          fi
+          if [ -f apple/build-ffmpeg.sh ]; then
+            chmod +x apple/build-ffmpeg.sh
+            ./apple/build-ffmpeg.sh 2>&1 | tee "$LOG_DIR/build-ffmpeg.log"
+          fi
 
       - name: Package IPA via apple/make-ipa.sh
         run: |
           set -o pipefail
           chmod +x apple/make-ipa.sh
-          ./apple/make-ipa.sh 2>&1 | tee "$LOG_DIR/make-ipa.log"
+          if ! ./apple/make-ipa.sh 2>&1 | tee "$LOG_DIR/make-ipa.log"; then
+            echo "=== xcode-ipa.log ==="
+            cat build/xcode-ipa.log 2>/dev/null || true
+            exit 1
+          fi
 
       - name: Prepare unsigned / LiveContainer-compatible IPA
         if: ${{ !inputs.skip_unsigned_prep }}
@@ -122,21 +104,4 @@ jobs:
           test -f "$IPA_PATH"
           unzip -t "$IPA_PATH" > /dev/null
           zip -j "$ZIP_PATH" "$IPA_PATH"
-          shasum -a 256 "$IPA_PATH" "$ZIP_PATH" | tee "$LOG_DIR/sha256.txt"
-
-      - name: Upload IPA and ZIP artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: MafiaII-iOS-IPA
-          path: |
-            build/MafiaII.ipa
-            build/MafiaII-ipa.zip
-          if-no-files-found: error
-
-      - name: Upload build logs on failure
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: MafiaII-iOS-Build-Logs
-          path: build/logs/
-          if-no-files-found: ignore
+          shasum -a 256 "$IPA_PATH" "$ZIP_PATH" \vert{} tee "$LOG_DIR/sha256.txt"
