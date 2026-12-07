@@ -48,13 +48,12 @@ jobs:
         run: |
           brew install sdl2
           SDL2_PREFIX="$(brew --prefix sdl2)"
-          echo "SDL2_PREFIX=$SDL2_PREFIX" >> "$GITHUB_ENV"
-          echo "SDL2_INCLUDE=$SDL2_PREFIX/include" >> "$GITHUB_ENV"
-          echo "SDL2_LIB=$SDL2_PREFIX/lib" >> "$GITHUB_ENV"
-          echo "CPATH=$SDL2_PREFIX/include" >> "$GITHUB_ENV"
-          echo "CPLUS_INCLUDE_PATH=$SDL2_PREFIX/include" >> "$GITHUB_ENV"
-          mkdir -p /Users/runner/mafia2-re-data/ios/include
-          ln -sfn "$SDL2_PREFIX/include/SDL2" /Users/runner/mafia2-re-data/ios/include/SDL2
+          echo "SDL2_PREFIX=$SDL2_PREFIX"
+          find "$SDL2_PREFIX" -name "SDL.h"
+          mkdir -p /Users/runner/mafia2-re-data/ios/include/SDL2
+          cp -R "$SDL2_PREFIX/include/SDL2/"* /Users/runner/mafia2-re-data/ios/include/SDL2/
+          echo "CPATH=$SDL2_PREFIX/include:/Users/runner/mafia2-re-data/ios/include" >> "$GITHUB_ENV"
+          echo "CPLUS_INCLUDE_PATH=$SDL2_PREFIX/include:/Users/runner/mafia2-re-data/ios/include" >> "$GITHUB_ENV"
 
       - name: Build native components for iOS
         run: |
