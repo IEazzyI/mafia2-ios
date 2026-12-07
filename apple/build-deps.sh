@@ -57,7 +57,6 @@ strip = 'strip'
 pkg-config = '$DATA/venv/bin/pkg-config'
 [built-in options]
 pkg_config_path = '$DATA/$target_prefix/lib/pkgconfig'
-pkg_config_libdir = '$DATA/$target_prefix/lib/pkgconfig'
 [host_machine]
 system = 'darwin'
 cpu_family = 'aarch64'
