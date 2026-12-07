@@ -57,11 +57,10 @@ jobs:
         run: |
           set -o pipefail
           chmod +x apple/build-deps.sh apple/build-ffmpeg.sh
+          sed -i '' 's| >/dev/null||g' apple/build-deps.sh
           if ! ./apple/build-deps.sh 2>&1 | tee "$LOG_DIR/build-deps.log"; then
-            echo "=== ERRORS IN build-deps.log ==="
-            grep -E -i -C 5 "error:|fatal error:|failed|ninja:|meson:|cmake error" "$LOG_DIR/build-deps.log" | tail -n 60 || true
             echo "=== TAIL OF build-deps.log ==="
-            tail -n 40 "$LOG_DIR/build-deps.log"
+            tail -n 60 "$LOG_DIR/build-deps.log"
             exit 1
           fi
           ./apple/build-ffmpeg.sh 2>&1 | tee "$LOG_DIR/build-ffmpeg.log"
