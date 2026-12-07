@@ -44,39 +44,27 @@ jobs:
           xcrun --sdk iphoneos --show-sdk-path
           make --version
 
-      - name: Install SDL2 and fetch DXVK headers
+      - name: Install build tools and SDL2 headers
         run: |
           brew install sdl2 cmake ninja pkg-config meson
           SDL2_PREFIX="$(brew --prefix sdl2)"
           mkdir -p /Users/runner/mafia2-re-data/ios/include/SDL2
           cp -R "$SDL2_PREFIX/include/SDL2/"* /Users/runner/mafia2-re-data/ios/include/SDL2/
-
-          mkdir -p /Users/runner/mafia2-re-data/deps /Users/runner/mafia2-re-data/src
-          if [ ! -d /Users/runner/mafia2-re-data/deps/dxvk/.git ]; then
-            git clone --depth 1 --recursive https://github.com/doitsujin/dxvk.git /Users/runner/mafia2-re-data/deps/dxvk
-          fi
-          ln -sfn /Users/runner/mafia2-re-data/deps/dxvk /Users/runner/mafia2-re-data/src/dxvk
-
           echo "CPATH=$SDL2_PREFIX/include:/Users/runner/mafia2-re-data/ios/include" >> "$GITHUB_ENV"
           echo "CPLUS_INCLUDE_PATH=$SDL2_PREFIX/include:/Users/runner/mafia2-re-data/ios/include" >> "$GITHUB_ENV"
+
+      - name: Build project iOS dependencies and FFmpeg
+        run: |
+          set -o pipefail
+          chmod +x apple/build-deps.sh apple/build-ffmpeg.sh
+          ./apple/build-deps.sh 2>&1 | tee "$LOG_DIR/build-deps.log"
+          ./apple/build-ffmpeg.sh 2>&1 | tee "$LOG_DIR/build-ffmpeg.log"
 
       - name: Build native components for iOS
         run: |
           set -o pipefail
           make -C src/native PLATFORM=ios -j"${{ inputs.jobs || 8 }}" \
             2>&1 | tee "$LOG_DIR/make-native.log"
-
-      - name: Build project iOS dependencies and FFmpeg
-        run: |
-          set -o pipefail
-          if [ -f apple/build-deps.sh ]; then
-            chmod +x apple/build-deps.sh
-            ./apple/build-deps.sh 2>&1 | tee "$LOG_DIR/build-deps.log"
-          fi
-          if [ -f apple/build-ffmpeg.sh ]; then
-            chmod +x apple/build-ffmpeg.sh
-            ./apple/build-ffmpeg.sh 2>&1 | tee "$LOG_DIR/build-ffmpeg.log"
-          fi
 
       - name: Package IPA via apple/make-ipa.sh
         run: |
@@ -104,4 +92,21 @@ jobs:
           test -f "$IPA_PATH"
           unzip -t "$IPA_PATH" > /dev/null
           zip -j "$ZIP_PATH" "$IPA_PATH"
-          shasum -a 256 "$IPA_PATH" "$ZIP_PATH" \vert{} tee "$LOG_DIR/sha256.txt"
+          shasum -a 256 "$IPA_PATH" "$ZIP_PATH" | tee "$LOG_DIR/sha256.txt"
+
+      - name: Upload IPA and ZIP artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: MafiaII-iOS-IPA
+          path: |
+            build/MafiaII.ipa
+            build/MafiaII-ipa.zip
+          if-no-files-found: error
+
+      - name: Upload build logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: MafiaII-iOS-Build-Logs
+          path: build/logs/
+          if-no-files-found: ignore
