@@ -58,7 +58,7 @@ jobs:
             tail -n 60 "$LOG_DIR/build-deps.log"
             exit 1
           fi
-          ./apple/build-ffmpeg.sh 2>&1 | tee "$LOG_DIR/build-ffmpeg.log"
+          ./apple/build-ffmpeg.sh ios 2>&1 | tee "$LOG_DIR/build-ffmpeg.log"
 
       - name: Build native components for iOS
         run: |
