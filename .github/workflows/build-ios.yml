@@ -1,33 +1,31 @@
+
 name: Build Mafia II iOS IPA
 
 on:
   workflow_dispatch:
     inputs:
       jobs:
-        description: "Количество потоков make (-j)"
+        description: "Количество потоков make"
         required: false
         default: "8"
         type: string
+
       dxvk_dir:
-        description: "Путь к исходникам DXVK на runner (по умолчанию $HOME/mafia2-re-data/src/dxvk)"
+        description: "Путь к исходникам DXVK (можно оставить пустым)"
         required: false
         default: ""
         type: string
-      skip_unsigned_prep:
-        description: "Пропустить дополнительную подготовку неподписанного IPA (если make-ipa.sh уже формирует готовый IPA)"
-        required: false
-        default: false
-        type: boolean
-
-env:
-  IPA_PATH: build/MafiaII.ipa
-  ZIP_PATH: build/MafiaII-ipa.zip
-  LOG_DIR: build/logs
 
 jobs:
   build-ipa:
     name: Build iOS IPA (macOS)
     runs-on: macos-15-intel
+    timeout-minutes: 360
+
+    env:
+      IPA_PATH: build/MafiaII.ipa
+      ZIP_PATH: build/MafiaII-ipa.zip
+      LOG_DIR: build/logs
 
     steps:
       - name: Checkout repository
@@ -35,78 +33,169 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Prepare log directory
+      - name: Prepare logs
         run: mkdir -p "$LOG_DIR"
 
-      - name: Verify Xcode and build tools
+      - name: Verify Xcode
         run: |
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-path
           make --version
+          python3 --version
 
       - name: Install build tools
         run: |
           brew install sdl2 cmake ninja pkg-config meson
 
-      - name: Build project iOS dependencies and FFmpeg
+      - name: Build iOS dependencies
+        shell: bash
         run: |
-          set -o pipefail
-          chmod +x apple/build-deps.sh apple/build-ffmpeg.sh
-          sed -i '' 's| >/dev/null||g' apple/build-deps.sh
-          if ! ./apple/build-deps.sh 2>&1 | tee "$LOG_DIR/build-deps.log"; then
-            echo "=== TAIL OF build-deps.log ==="
-            tail -n 60 "$LOG_DIR/build-deps.log"
+          set -Eeuo pipefail
+
+          chmod +x apple/build-deps.sh
+
+          echo "Building dependencies for iOS"
+
+          if ! sh ./apple/build-deps.sh ios 2>&1 | tee "$LOG_DIR/build-deps.log"; then
+            echo "Dependency build failed"
+            tail -n 100 "$LOG_DIR/build-deps.log"
             exit 1
           fi
-          ./apple/build-ffmpeg.sh ios 2>&1 | tee "$LOG_DIR/build-ffmpeg.log"
+
+      - name: Build FFmpeg for iOS (optional)
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+
+          DATA="${MAFIA2RE_DATA:-$HOME/mafia2-re-data}"
+          FFMPEG_SOURCE="$DATA/src/ffmpeg"
+
+          if [ -f "$FFMPEG_SOURCE/configure" ]; then
+            chmod +x apple/build-ffmpeg.sh
+
+            echo "Building FFmpeg for iOS"
+
+            if ! sh ./apple/build-ffmpeg.sh ios 2>&1 | tee "$LOG_DIR/build-ffmpeg.log"; then
+              tail -n 100 "$LOG_DIR/build-ffmpeg.log"
+              exit 1
+            fi
+          else
+            echo "FFmpeg source not found. Skipping optional FFmpeg build."
+          fi
+
+      - name: Verify DXVK
+        shell: bash
+        env:
+          CUSTOM_DXVK_DIR: ${{ inputs.dxvk_dir }}
+        run: |
+          set -Eeuo pipefail
+
+          DXVK_DIR="${CUSTOM_DXVK_DIR:-$HOME/mafia2-re-data/src/dxvk}"
+
+          echo "DXVK source: $DXVK_DIR"
+
+          if [ ! -d "$DXVK_DIR" ]; then
+            echo "ERROR: DXVK directory not found"
+            exit 1
+          fi
+
+          echo "DXVK directory exists"
 
       - name: Build native components for iOS
+        shell: bash
+        env:
+          CUSTOM_DXVK_DIR: ${{ inputs.dxvk_dir }}
+          BUILD_JOBS: ${{ inputs.jobs }}
         run: |
-          set -o pipefail
-          make -C src/native PLATFORM=ios -j"${{ inputs.jobs || 8 }}" \
-            2>&1 | tee "$LOG_DIR/make-native.log"
+          set -Eeuo pipefail
 
-      - name: Package IPA via apple/make-ipa.sh
-        run: |
-          set -o pipefail
-          chmod +x apple/make-ipa.sh
-          if ! ./apple/make-ipa.sh 2>&1 | tee "$LOG_DIR/make-ipa.log"; then
-            echo "=== xcode-ipa.log ==="
-            cat build/xcode-ipa.log 2>/dev/null || true
+          DXVK_DIR="${CUSTOM_DXVK_DIR:-$HOME/mafia2-re-data/src/dxvk}"
+          JOBS="${BUILD_JOBS:-8}"
+
+          echo "Building native components"
+          echo "DXVK: $DXVK_DIR"
+          echo "Jobs: $JOBS"
+
+          if ! make -C src/native \
+            PLATFORM=ios \
+            DXVK="$DXVK_DIR" \
+            -j"$JOBS" \
+            2>&1 | tee "$LOG_DIR/make-native.log"; then
+
+            tail -n 120 "$LOG_DIR/make-native.log"
             exit 1
           fi
 
-      - name: Prepare unsigned / LiveContainer-compatible IPA
-        if: ${{ !inputs.skip_unsigned_prep }}
+      - name: Package IPA
+        shell: bash
         run: |
-          if [ ! -f "$IPA_PATH" ]; then
-            FOUND_IPA="$(find build -maxdepth 3 -name "*.ipa" | head -n 1)"
-            if [ -n "$FOUND_IPA" ]; then
-              cp "$FOUND_IPA" "$IPA_PATH"
+          set -Eeuo pipefail
+
+          chmod +x apple/make-ipa.sh
+
+          if ! sh ./apple/make-ipa.sh 2>&1 | tee "$LOG_DIR/make-ipa.log"; then
+            echo "IPA packaging failed"
+
+            if [ -f build/xcode-ipa.log ]; then
+              tail -n 150 build/xcode-ipa.log
             fi
+
+            exit 1
           fi
+
+      - name: Verify IPA
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+
+          if [ ! -f "$IPA_PATH" ]; then
+            echo "ERROR: IPA file was not created"
+            find build -name "*.ipa" -print
+            exit 1
+          fi
+
+          echo "Checking IPA archive"
+          unzip -t "$IPA_PATH"
+
+          echo "Checking Payload"
+          unzip -Z1 "$IPA_PATH" | grep -E '^Payload/[^/]+\.app/Info.plist$'
+
+          echo "IPA size:"
           ls -lh "$IPA_PATH"
 
-      - name: Verify IPA integrity, create ZIP archive, and print SHA256
+      - name: Create ZIP and SHA256
+        shell: bash
         run: |
-          test -f "$IPA_PATH"
-          unzip -t "$IPA_PATH" > /dev/null
-          zip -j "$ZIP_PATH" "$IPA_PATH"
+          set -Eeuo pipefail
+
+          mkdir -p "$(dirname "$ZIP_PATH")"
+
+          ditto -c -k --sequesterRsrc --keepParent "$IPA_PATH" "$ZIP_PATH"
+
           shasum -a 256 "$IPA_PATH" "$ZIP_PATH" | tee "$LOG_DIR/sha256.txt"
 
+          echo "IPA and ZIP successfully verified"
+
       - name: Upload IPA and ZIP artifacts
+        if: success()
         uses: actions/upload-artifact@v4
         with:
           name: MafiaII-iOS-IPA
           path: |
             build/MafiaII.ipa
             build/MafiaII-ipa.zip
+            build/logs/sha256.txt
           if-no-files-found: error
+          retention-days: 7
 
       - name: Upload build logs on failure
         if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: MafiaII-iOS-Build-Logs
-          path: build/logs/
+          path: |
+            build/logs/
+            build/xcode-ipa.log
+            build/recomp.log
           if-no-files-found: ignore
+          retention-days: 7
